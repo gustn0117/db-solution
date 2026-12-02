@@ -106,12 +106,44 @@ function requireAuth(req, res, next) {
   next();
 }
 
+// 로그인 실패 횟수 제한 (방문자 IP 기준). Cloudflare 터널 뒤라 CF-Connecting-IP로만 구분한다.
+const LOGIN_WINDOW_MS = 10 * 60 * 1000;
+const LOGIN_MAX_FAILS = 10;
+const loginFails = new Map();
+function loginIp(req) {
+  return req.headers['cf-connecting-ip'] || 'unknown';
+}
+function loginLimited(ip) {
+  const entry = loginFails.get(ip);
+  if (!entry) return false;
+  if (Date.now() - entry.first > LOGIN_WINDOW_MS) {
+    loginFails.delete(ip);
+    return false;
+  }
+  return entry.count >= LOGIN_MAX_FAILS;
+}
+function recordLoginFail(ip) {
+  const now = Date.now();
+  if (loginFails.size > 5000) {
+    loginFails.forEach((v, k) => { if (now - v.first > LOGIN_WINDOW_MS) loginFails.delete(k); });
+  }
+  const entry = loginFails.get(ip);
+  if (!entry || now - entry.first > LOGIN_WINDOW_MS) loginFails.set(ip, { count: 1, first: now });
+  else entry.count += 1;
+}
+
 // POST /api/login
 app.post('/api/login', (req, res) => {
+  const ip = loginIp(req);
+  if (loginLimited(ip)) {
+    return res.status(429).json({ error: '로그인 시도가 너무 많습니다. 10분 후 다시 시도해 주세요.' });
+  }
   const { password } = req.body;
   if (password !== PASSWORD) {
+    recordLoginFail(ip);
     return res.status(401).json({ error: '비밀번호가 올바르지 않습니다.' });
   }
+  loginFails.delete(ip);
   const token = crypto.randomBytes(32).toString('hex');
   tokens.add(token);
   res.json({ token });
